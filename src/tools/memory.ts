@@ -42,6 +42,7 @@ const CONFIGURABLE_KEYS = new Set([
   'rerankerUrl',
   'autoFuzzyThreshold',
   'projectBoost',
+  'sessionBoost',
   'logLevel',
   'candidateDepth',
 ]);

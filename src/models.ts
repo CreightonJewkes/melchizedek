@@ -72,6 +72,8 @@ export interface SearchOptions {
   order?: SearchOrder;
   /** Multiplier for results from currentProject (default 1: no project boost). */
   projectBoost?: number;
+  /** Multiplier for results from currentSession (default 1: no session boost). */
+  sessionBoost?: number;
   /** Keep at most this many results per session, refilling from lower ranks (off when unset). */
   maxPerSession?: number;
   /**
@@ -161,6 +163,13 @@ export interface MelchizedekConfig {
    * ranking of earlier releases; off by default here, since it outranked better matches.
    */
   projectBoost: number;
+  /**
+   * Score multiplier for the asking session's own exchanges (1 = off). Scores are rank
+   * scores, so 1.2 (the value of earlier releases) lifts any own exchange in the top 13
+   * above every other session's; 0 sends them to the bottom. Off by default: the asker
+   * already has its own conversation in context.
+   */
+  sessionBoost: number;
   logLevel: LogLevel;
   /** Log every tool call locally to ~/.melchizedek/logs/search.jsonl (src/search-log.ts). Off by default. */
   searchLog: boolean;

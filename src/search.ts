@@ -343,10 +343,9 @@ export function fusionRRF(lists: SearchResult[][], k = RRF_K): SearchResult[] {
 
 /**
  * Affinity boosts multiply the fused (or reranked rank) score, which is always positive.
- * The project boost comes from config (projectBoost, default 1: off); the session boost
- * applies when the caller's own session is known.
+ * Both come from config and are off by default (projectBoost, sessionBoost: 1). On rank
+ * scores a small factor is a large move: 1.2 lifts a result at rank 13 above rank 1.
  */
-const SESSION_BOOST_FACTOR = 1.2;
 
 /**
  * Collapse results whose exchange text is identical (same hash), keeping the best-ranked
@@ -558,7 +557,7 @@ export async function search(
 
   // Affinity boosts multiply the (positive) fused or rank score, before the final cut.
   const projectBoost = !options.project && options.currentProject ? (options.projectBoost ?? 1) : 1;
-  const sessionBoost = options.currentSession ? SESSION_BOOST_FACTOR : 1;
+  const sessionBoost = options.currentSession ? (options.sessionBoost ?? 1) : 1;
   if (!chronological && (projectBoost !== 1 || sessionBoost !== 1)) {
     for (const r of results) {
       if (projectBoost !== 1 && r.project === options.currentProject) r.score *= projectBoost;

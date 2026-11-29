@@ -13,7 +13,7 @@ export function registerSearchTools(server: McpServer, ctx: ToolContext): void {
     'm9k_search',
     {
       description:
-        'Search indexed past conversations. Returns compact results with snippets. Results from the current project and session are boosted by default. Use m9k_context or m9k_full to drill down.',
+        'Search indexed past conversations. Returns compact results with snippets. Ranked by relevance alone unless a project or session boost is configured. Use m9k_context or m9k_full to drill down.',
       inputSchema: {
         query: z.string().describe('Search query (keywords or natural language)'),
         project: z
@@ -68,6 +68,7 @@ export function registerSearchTools(server: McpServer, ctx: ToolContext): void {
           currentProject: ctx.currentProject,
           currentSession: ctx.currentSession,
           projectBoost: ctx.cfg.projectBoost,
+          sessionBoost: ctx.cfg.sessionBoost,
           candidateDepth: ctx.cfg.candidateDepth,
           limit,
           since: range.since,

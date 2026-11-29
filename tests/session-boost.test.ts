@@ -75,10 +75,20 @@ describe('session boost per connection; project boost from config (C1, D22)', ()
   it("each connection is boosted by its own session, whatever another session's Stop hook does", async () => {
     const a = connect('sess-a');
     const b = connect('sess-b');
+    a.ctx.cfg.sessionBoost = b.ctx.cfg.sessionBoost = 1.2; // the ranking of earlier releases
     expect(await first(a.tools)).toBe('sess-a');
     setStat(db, 'current_session_id', ''); // another session's Stop hook (1.0.2 read this stat)
     expect(await first(b.tools)).toBe('sess-b');
     expect(await first(a.tools)).toBe('sess-a');
+  });
+
+  it('the session boost is off by default: who asks does not change the order', async () => {
+    const a = connect('sess-a');
+    const b = connect('sess-b');
+    expect(a.ctx.cfg.sessionBoost).toBe(1);
+    // The asker already has its own exchanges in context; they keep their relevance rank
+    // instead of jumping above every other session's.
+    expect(await first(a.tools)).toBe(await first(b.tools));
   });
 
   it('m9k_errors and m9k_similar_work stay boost-neutral', async () => {

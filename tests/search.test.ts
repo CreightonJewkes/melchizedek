@@ -1034,6 +1034,7 @@ describe('current session boost', () => {
       query: 'CORS',
       limit: 10,
       currentSession: 'sess-current',
+      sessionBoost: 1.2,
     });
 
     expect(results.length).toBe(2);
@@ -1047,6 +1048,7 @@ describe('current session boost', () => {
       query: 'CORS',
       limit: 10,
       currentSession: 'sess-current',
+      sessionBoost: 1.2,
     });
 
     expect(withBoost[0].sessionId).toBe('sess-current');
@@ -1078,6 +1080,7 @@ describe('current session boost', () => {
       limit: 10,
       currentProject: '/test/project',
       currentSession: 'sess-current',
+      sessionBoost: 1.2,
     });
 
     // Both boosts applied — current session result should be first
@@ -1092,6 +1095,7 @@ describe('current session boost', () => {
       query: 'CORS',
       limit: 10,
       currentSession: 'sess-current',
+      sessionBoost: 1.2,
     });
 
     // The session boost promotes sess-current, but project boost (1.5) is stronger

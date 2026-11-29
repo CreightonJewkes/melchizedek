@@ -73,6 +73,7 @@ export function getConfig(overrides: Partial<MelchizedekConfig> = {}): Melchized
     rerankerUrl: null,
     autoFuzzyThreshold: 3,
     projectBoost: 1,
+    sessionBoost: 1,
     logLevel: 'warn',
     searchLog: false,
   };
@@ -105,6 +106,7 @@ export function getConfig(overrides: Partial<MelchizedekConfig> = {}): Melchized
   if (process.env.M9K_AUTO_FUZZY_THRESHOLD)
     env.autoFuzzyThreshold = parseInt(process.env.M9K_AUTO_FUZZY_THRESHOLD, 10);
   if (process.env.M9K_PROJECT_BOOST) env.projectBoost = parseFloat(process.env.M9K_PROJECT_BOOST);
+  if (process.env.M9K_SESSION_BOOST) env.sessionBoost = parseFloat(process.env.M9K_SESSION_BOOST);
   if (process.env.M9K_LOG_LEVEL)
     env.logLevel = process.env.M9K_LOG_LEVEL as MelchizedekConfig['logLevel'];
   if (process.env.M9K_SEARCH_LOG === 'true') env.searchLog = true;

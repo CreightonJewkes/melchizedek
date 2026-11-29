@@ -57,7 +57,11 @@ describe('one score direction (A8)', () => {
     const r = await search(db, { query: 'cors', limit: 10, currentSession: 'nobody' }, ctx);
     expect(r.map((x) => x.chunkId)).toEqual(['strong', 'weak']);
     expect(r.every((x) => x.score > 0)).toBe(true);
-    const boosted = await search(db, { query: 'cors', limit: 10, currentSession: 's2' }, ctx);
+    const boosted = await search(
+      db,
+      { query: 'cors', limit: 10, currentSession: 's2', sessionBoost: 1.2 },
+      ctx,
+    );
     expect(boosted[0].chunkId).toBe('weak');
   });
 
