@@ -1,8 +1,8 @@
 /**
  * Optional local log of tool calls, off by default (config `searchLog: true`, or M9K_SEARCH_LOG=true).
  *
- * One JSON line per call in ~/.melchizedek/logs/search.jsonl: time, tool, the caller's session and
- * project, the query arguments, duration, whether it failed, the result count, the first 10 result
+ * One JSON line per call in ~/.melchizedek/logs/search.jsonl: time, tool, the serving process, the
+ * caller's session and project, the query arguments, duration, whether it failed, the result count, the first 10 result
  * IDs and, for searches, the time spent in each stage. m9k_context and m9k_full calls carry the
  * chunk or session ID they open, so whether a search result was then opened can be read from the
  * log. The file is rotated once, to search.jsonl.1, past 5 MB. Logging never fails a tool call.
@@ -27,6 +27,9 @@ const ARG_KEYS = [
   'errorMessage',
   'filePath',
   'chunkId',
+  'chunkIds',
+  'window',
+  'budgetChars',
   'sessionId',
   'project',
   'since',
@@ -61,8 +64,9 @@ function summarize(result: unknown): { n: number | null; ids: string[] } {
       .slice(0, 10)
       .map(
         (r) =>
-          (r as { chunkId?: string; sessionId?: string }).chunkId ??
-          (r as { sessionId?: string }).sessionId,
+          (r as { chunkId?: string }).chunkId ??
+          (r as { sessionId?: string }).sessionId ??
+          (r as { id?: string }).id,
       )
       .filter((x): x is string => typeof x === 'string');
     return { n: items.length, ids };
@@ -109,6 +113,7 @@ export function logToolCalls(server: McpServer, opts: ToolLogOptions = {}): void
         append(file, maxBytes, {
           ts: new Date().toISOString(),
           tool: name,
+          pid: process.pid,
           session: opts.session ?? null,
           project: opts.project ?? null,
           args: picked,

@@ -32,6 +32,25 @@ async function connect(server: McpServer): Promise<Client> {
 describe('search log', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'm9k-searchlog-'));
 
+  it('records which chunks m9k_full opened, what a session list returned, and the serving process', async () => {
+    const file = path.join(tmp, 'opened.jsonl');
+    const server = new McpServer({ name: 't', version: '0' });
+    logToolCalls(server, { file, session: 'sess-1', project: '/p' });
+    server.registerTool(
+      'm9k_full',
+      { inputSchema: { chunkIds: z.array(z.string()), budgetChars: z.number().optional() } },
+      async ({ chunkIds }) => ({
+        content: [{ type: 'text' as const, text: JSON.stringify(chunkIds.map((id) => ({ id }))) }],
+      }),
+    );
+    const client = await connect(server);
+    await client.callTool({ name: 'm9k_full', arguments: { chunkIds: ['s1:0', 's9:4'] } });
+
+    const [full] = lines(file);
+    expect(full.args).toEqual({ chunkIds: ['s1:0', 's9:4'] });
+    expect(full).toMatchObject({ n: 2, ids: ['s1:0', 's9:4'], pid: process.pid });
+  });
+
   it('logs arguments, duration, result count, first IDs and stage timings', async () => {
     const file = path.join(tmp, 'a.jsonl');
     const server = new McpServer({ name: 't', version: '0' });
