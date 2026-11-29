@@ -252,10 +252,11 @@ export function searchVectorized(
 }
 
 /**
- * Filtered vector search, exact: every vector is scored and the scope is applied before
- * the top-k cut, so a match inside the scope is found however far down the global
- * nearest-neighbour list it sits. The scan-first join order keeps the cost close to an
- * unfiltered KNN query (vec0 is itself a flat scan).
+ * Filtered vector search, exact, at the cost of its scope: the chunks in scope are listed
+ * first (plain indexed SQL), then the nearest neighbours are taken among their vectors
+ * only. A match inside the scope is found however far down the global nearest-neighbour
+ * list it sits, and a narrow scope costs no more than an unfiltered search. (Scoring every
+ * vector and joining each one to its chunk cost a pass over the whole corpus per search.)
  */
 function searchVectorizedScoped(
   db: Database.Database,
@@ -266,41 +267,66 @@ function searchVectorizedScoped(
   filters: SearchFilters,
 ): SearchResult[] {
   const f = filterSql(filters);
-  type Row = {
+  type Scoped = {
+    vec_rowid: number;
     id: string;
-    user_content: string;
-    assistant_content: string;
     session_id: string;
     timestamp: string;
     project: string;
-    distance: number;
   };
-  // Each window pair is scored exactly; a chunk keeps its nearer window.
-  const best = new Map<string, Row>();
+  // Each window pair is searched exactly; a chunk keeps its nearer window.
+  const best = new Map<string, Scoped & { distance: number }>();
   for (const table of vectorPairs(db, suffix)) {
-    const rows = db
+    const scope = db
       .prepare(
-        `SELECT c.id, c.user_content, c.assistant_content, c.session_id, c.timestamp, s.project,
-                v.distance
-         FROM (SELECT rowid AS vec_rowid, vec_distance_l2(embedding, ?) AS distance
-               FROM conv_vec${table}) v
-         CROSS JOIN conv_vec_map${table} m ON m.vec_rowid = v.vec_rowid
-         CROSS JOIN conv_chunks c ON c.id = m.chunk_id
-         CROSS JOIN conv_sessions s ON s.id = c.session_id
-         WHERE c.deleted_at IS NULL AND v.distance <= ?${f.sql}
-         ORDER BY v.distance
-         LIMIT ?`,
+        `SELECT m.vec_rowid, c.id, c.session_id, c.timestamp, s.project
+         FROM conv_chunks c
+         JOIN conv_sessions s ON s.id = c.session_id
+         JOIN conv_vec_map${table} m ON m.chunk_id = c.id
+         WHERE c.deleted_at IS NULL${f.sql}`,
       )
-      .all(Buffer.from(queryEmbedding.buffer), maxDistance, ...f.params, limit) as Row[];
-    for (const row of rows) {
+      .all(...f.params) as Scoped[];
+    if (scope.length === 0) continue;
+    const byRowid = new Map(scope.map((r) => [r.vec_rowid, r]));
+    const nearest = db
+      .prepare(
+        `SELECT rowid, distance FROM conv_vec${table}
+         WHERE embedding MATCH ? AND k = ?
+           AND rowid IN (SELECT value FROM json_each(?))
+         ORDER BY distance`,
+      )
+      .all(
+        Buffer.from(queryEmbedding.buffer),
+        limit,
+        JSON.stringify(scope.map((r) => r.vec_rowid)),
+      ) as Array<{ rowid: number; distance: number }>;
+    for (const { rowid, distance } of nearest) {
+      const row = byRowid.get(rowid);
+      if (!row || distance > maxDistance) continue;
       const seen = best.get(row.id);
-      if (!seen || row.distance < seen.distance) best.set(row.id, row);
+      if (!seen || distance < seen.distance) best.set(row.id, { ...row, distance });
     }
   }
   const rows = [...best.values()].sort((a, b) => a.distance - b.distance).slice(0, limit);
+  if (rows.length === 0) return [];
+  // Text is read for the winners only.
+  const snippets = new Map(
+    (
+      db
+        .prepare(
+          `SELECT id, user_content, assistant_content FROM conv_chunks
+           WHERE id IN (${rows.map(() => '?').join(',')})`,
+        )
+        .all(...rows.map((r) => r.id)) as Array<{
+        id: string;
+        user_content: string;
+        assistant_content: string;
+      }>
+    ).map((c) => [c.id, (c.user_content + ' ' + c.assistant_content).slice(0, 100)]),
+  );
   return rows.map((row) => ({
     chunkId: row.id,
-    snippet: (row.user_content + ' ' + row.assistant_content).slice(0, 100),
+    snippet: snippets.get(row.id) ?? '',
     score: 1 - row.distance,
     project: row.project,
     timestamp: row.timestamp,
