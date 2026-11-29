@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'child_process';
 import fs from 'fs';
-import net from 'net';
 import os from 'os';
 import path from 'path';
 import { claimPidFile, releasePidFile, socketAnswers } from '../src/daemon-lock.js';
