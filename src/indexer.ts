@@ -19,13 +19,42 @@ import {
   deleteChunksWhere,
   deleteSessionsWhere,
   getChunksWithoutEmbeddings,
+  getMeta,
   isProjectIgnored,
   MIN_EMBED_CONTENT_LENGTH,
   publishVectors,
+  setMeta,
 } from './db.js';
 import { logger } from './logger.js';
 import { embedChunkWindows, secondWindowSuffix } from './windows.js';
 import { CONV_KIND_EXCHANGE } from './constants.js';
+
+/**
+ * Bumped when parsing or chunking changes what an unchanged transcript yields. The startup
+ * backfill then re-reads every transcript still on disk once (see backfillExistingSessions).
+ * 2: prompts typed while Claude is working (queued_command attachments) are indexed.
+ */
+export const INDEXER_VERSION = 2;
+
+/**
+ * A prompt the user typed while Claude was working is written as a queued_command
+ * attachment, not a user line. Read it as the user message it is. Machine-queued messages
+ * (task notifications, other sessions) have another origin and stay out.
+ */
+function queuedHumanPrompt(parsed: Record<string, unknown>): JnlMessage | null {
+  if (parsed.type !== 'attachment') return null;
+  const a = parsed.attachment as
+    | { type?: string; prompt?: string | unknown[]; origin?: { kind?: string } }
+    | undefined;
+  if (a?.type !== 'queued_command' || a.origin?.kind !== 'human' || !a.prompt) return null;
+  const text = extractTextContent(a.prompt);
+  if (!text.trim()) return null;
+  return {
+    ...parsed,
+    type: 'user',
+    message: { role: 'user', content: text },
+  } as unknown as JnlMessage;
+}
 
 export function parseJSONL(content: string): JnlMessage[] {
   const messages: JnlMessage[] = [];
@@ -39,6 +68,9 @@ export function parseJSONL(content: string): JnlMessage[] {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>;
       if (parsed.type === 'user' || parsed.type === 'assistant') {
         messages.push(parsed as unknown as JnlMessage);
+      } else {
+        const typed = queuedHumanPrompt(parsed);
+        if (typed) messages.push(typed);
       }
     } catch {
       // Skip malformed lines — MUST NOT crash (rule #4)
@@ -186,6 +218,8 @@ export function indexConvSession(
   project: string,
   jsonlPath: string,
   revision?: SourceRevision,
+  /** Re-chunk even when the file is unchanged (the indexer changed; see INDEXER_VERSION). */
+  reparse = false,
 ): 'indexed' | 'skipped' {
   // Every writer (startup backfill, SessionEnd, PreCompact) passes through here.
   if (isProjectIgnored(db, project)) return 'skipped';
@@ -201,7 +235,7 @@ export function indexConvSession(
     return 'skipped';
   }
 
-  if (existingSession && existingSession.file_hash === fileHash) {
+  if (existingSession && existingSession.file_hash === fileHash && !reparse) {
     return 'skipped';
   }
 
@@ -236,7 +270,7 @@ export function indexConvSession(
             deleted_at: string | null;
           }
         | undefined;
-      if (stored?.deleted_at || stored?.file_hash === fileHash) return 'skipped';
+      if (stored?.deleted_at || (stored?.file_hash === fileHash && !reparse)) return 'skipped';
       if (stored && storedIsNewer(stored, revision, fileSize)) return 'skipped';
 
       const mtime = revision?.mtimeMs ?? null;
@@ -373,6 +407,9 @@ export function extractProjectFromJsonl(messages: JnlMessage[]): string | undefi
  */
 export function backfillExistingSessions(db: Database.Database, jsonlDir: string): BackfillResult {
   const result: BackfillResult = { scanned: 0, indexed: 0, skipped: 0, errors: 0 };
+  // After an indexer change, unchanged transcripts are re-chunked once; the diff by chunk id
+  // and hash keeps every exchange that did not change, with its vector.
+  const reparse = getMeta(db, 'indexer_version') !== String(INDEXER_VERSION);
 
   let projectDirs: string[];
   try {
@@ -411,7 +448,15 @@ export function backfillExistingSessions(db: Database.Database, jsonlDir: string
           continue;
         }
 
-        const status = indexConvSession(db, sessionId, content, project, jsonlPath, { mtimeMs });
+        const status = indexConvSession(
+          db,
+          sessionId,
+          content,
+          project,
+          jsonlPath,
+          { mtimeMs },
+          reparse,
+        );
         if (status === 'indexed') {
           result.indexed++;
         } else {
@@ -432,6 +477,7 @@ export function backfillExistingSessions(db: Database.Database, jsonlDir: string
   if (ghosts.sessions > 0) {
     logger.info('indexer', `Backfill: cleaned up ${ghosts.sessions} ghost sessions`);
   }
+  if (reparse && result.errors === 0) setMeta(db, 'indexer_version', String(INDEXER_VERSION));
 
   return result;
 }
