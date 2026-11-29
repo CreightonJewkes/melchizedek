@@ -335,13 +335,17 @@ if (isMainModule) {
       };
       await orch.runAllJobs(jobs);
 
-      // Vector upkeep and continuous embedding share the orchestrator's single flight,
+      // The hourly rescan, vector upkeep and continuous embedding share the orchestrator's single flight,
       // so the sweep never runs while a worker publishes. Chunks indexed by hooks after
       // startup get vectors within one interval plus one job. The timers are armed
       // whatever the startup steps did, and the single flight never rejects, so one
       // failed pass cannot stop the daemon or its upkeep.
       const maintain = () =>
         orch.runExclusive(async () => {
+          // Transcripts no hook reported (a headless run, a session killed mid-turn) are
+          // picked up here; unchanged files cost a stat each.
+          const scan = backfillExistingSessions(db, cfg.jsonlDir);
+          if (scan.indexed > 0) logger.info(P, `Rescan: ${scan.indexed} transcripts indexed`);
           const r = maintainVectors(db);
           if (r.orphanVectors || r.danglingMaps || r.compacted.length) {
             logger.info(

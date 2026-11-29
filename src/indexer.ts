@@ -410,6 +410,7 @@ export function backfillExistingSessions(db: Database.Database, jsonlDir: string
   // After an indexer change, unchanged transcripts are re-chunked once; the diff by chunk id
   // and hash keeps every exchange that did not change, with its vector.
   const reparse = getMeta(db, 'indexer_version') !== String(INDEXER_VERSION);
+  const indexedAs = db.prepare('SELECT file_size, file_mtime FROM conv_sessions WHERE id = ?');
 
   let projectDirs: string[];
   try {
@@ -437,7 +438,16 @@ export function backfillExistingSessions(db: Database.Database, jsonlDir: string
       const sessionId = path.basename(file, '.jsonl');
 
       try {
-        const { mtimeMs } = fs.statSync(jsonlPath); // before the read (revision check)
+        const { mtimeMs, size } = fs.statSync(jsonlPath); // before the read (revision check)
+        // Transcripts are append-only: the size and modification time recorded at indexing
+        // say there is nothing new, at the cost of a stat instead of a read and a hash.
+        const known = indexedAs.get(sessionId) as
+          | { file_size: number; file_mtime: number | null }
+          | undefined;
+        if (!reparse && known && known.file_size === size && known.file_mtime === mtimeMs) {
+          result.skipped++;
+          continue;
+        }
         const content = fs.readFileSync(jsonlPath, 'utf8');
         const messages = parseJSONL(content);
         const project = extractProjectFromJsonl(messages) ?? projectDir;
