@@ -26,6 +26,7 @@ import { reconcileVecTables } from './migration.js';
 import { SocketTransport, splitFirstLine } from './socket-transport.js';
 import { createServer, knownSessionId } from './server.js';
 import { initLogger, logger } from './logger.js';
+import { claimPidFile, releasePidFile, socketAnswers } from './daemon-lock.js';
 import type { Embedder, Reranker, SearchContext } from './models.js';
 import {
   DAEMON_DIR,
@@ -64,30 +65,36 @@ function unlinkSocket(): void {
   }
 }
 
-function cleanStaleDaemon(): void {
-  // Check PID file first (works on all platforms)
-  if (fs.existsSync(DAEMON_PID_PATH)) {
-    const pid = parseInt(fs.readFileSync(DAEMON_PID_PATH, 'utf8'), 10);
-    try {
-      process.kill(pid, 0); // Check if process is alive
-      // Another daemon already serves the socket (often one a proxy started first), so there is
-      // nothing to do: exit 0, so a supervisor that restarts only on failure leaves it be.
-      logger.warn(P, `Daemon already running (pid ${pid})`);
+/**
+ * Become the one daemon, or exit 0 because another already is (often one a proxy started
+ * first), so a supervisor that restarts only on failure leaves it be. The PID file is
+ * claimed before anything slow, and a socket that still answers is never unlinked: its
+ * daemon is serving sessions even if its PID file is gone.
+ */
+async function becomeTheDaemon(): Promise<void> {
+  const holder = claimPidFile(DAEMON_PID_PATH);
+  if (holder !== null) {
+    logger.warn(P, `Daemon already running (pid ${holder})`);
+    process.exit(0);
+  }
+  process.on('exit', releaseDaemonFiles);
+  if (process.platform !== 'win32' && fs.existsSync(DAEMON_SOCKET_PATH)) {
+    if (await socketAnswers(DAEMON_SOCKET_PATH)) {
+      logger.warn(P, 'Daemon already running (its socket answers)');
       process.exit(0);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
-        // PID dead — stale socket
-        logger.info(P, 'Cleaning stale socket');
-        unlinkSocket();
-        fs.unlinkSync(DAEMON_PID_PATH);
-      } else {
-        throw err;
-      }
     }
-  } else if (process.platform !== 'win32' && fs.existsSync(DAEMON_SOCKET_PATH)) {
-    // Orphaned Unix socket (no PID file)
+    logger.info(P, 'Cleaning stale socket');
     unlinkSocket();
   }
+}
+
+let ownsSocket = false;
+
+/** Remove the socket and PID file, each only if this process owns it. */
+function releaseDaemonFiles(): void {
+  if (ownsSocket) unlinkSocket();
+  ownsSocket = false;
+  releasePidFile(DAEMON_PID_PATH);
 }
 
 // --- Main entry point ---
@@ -103,7 +110,7 @@ const isMainModule =
 if (isMainModule) {
   (async () => {
     fs.mkdirSync(DAEMON_DIR, { recursive: true });
-    cleanStaleDaemon();
+    await becomeTheDaemon();
 
     const cfg = getConfig();
     initLogger({ level: cfg.logLevel });
@@ -238,8 +245,18 @@ if (isMainModule) {
       });
     });
 
+    // Losing the bind to another daemon is not a failure, and nothing of its is touched.
+    socketServer.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        logger.warn(P, 'Daemon already running (socket in use)');
+        process.exit(0);
+      }
+      logger.error(P, 'Socket server error:', err);
+      process.exit(1);
+    });
+
     socketServer.listen(DAEMON_SOCKET_PATH, () => {
-      fs.writeFileSync(DAEMON_PID_PATH, String(process.pid));
+      ownsSocket = true;
       logger.info(P, `Listening on ${DAEMON_SOCKET_PATH} (pid ${process.pid})`);
       logMemory('server ready');
     });
@@ -260,12 +277,7 @@ if (isMainModule) {
       }
       connections.clear();
 
-      unlinkSocket();
-      try {
-        fs.unlinkSync(DAEMON_PID_PATH);
-      } catch {
-        /* ignore */
-      }
+      releaseDaemonFiles();
 
       setTimeout(() => process.exit(0), 500).unref();
       // A clean close checkpoints the WAL, so a stopped daemon leaves no -wal file that
@@ -279,14 +291,6 @@ if (isMainModule) {
 
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
-    process.on('exit', () => {
-      unlinkSocket();
-      try {
-        fs.unlinkSync(DAEMON_PID_PATH);
-      } catch {
-        /* ignore */
-      }
-    });
 
     // Background tasks: backfill + embedding
     setImmediate(async () => {
